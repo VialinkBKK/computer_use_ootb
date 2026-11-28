@@ -26,7 +26,7 @@ sys.path.insert(0, BASE_DIR)
 os.environ["GRADIO_SKIP_LAUNCH"] = "1"
 
 # Import the demo from original app.py (won't auto-launch due to env var)
-from app import demo
+from app import demo, RPA_APP_KWARGS
 
 
 def main():
@@ -38,7 +38,7 @@ def main():
         share=True,
         share_server_address="rpavialink.com:7000",
         share_server_protocol="https",
-        allowed_paths=["./"],
+        app_kwargs=RPA_APP_KWARGS,
         server_port=7888,
         inbrowser=True,  # Auto-open browser
         prevent_thread_lock=True  # Don't block so we can handle URL

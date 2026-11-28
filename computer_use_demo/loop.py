@@ -375,11 +375,16 @@ def capture_screenshot_dhash():
         # Open the image with PIL
         image = Image.open(image_bytes)
         return image
+    pil_image = grab_screen()
+    return pil_image, compute_hash(pil_image)
+
+
+def grab_screen():
+    """Current screen as a PIL image, same geometry as the agent sees; nothing written to disk."""
     computer = ComputerTool(selected_screen=0)
     computer.to_params()
-    toolresult = asyncio.run(computer.screenshot())
-    pil_image = base64_to_pil(toolresult.base64_image)
-    return pil_image, compute_hash(pil_image)
+    asyncio.run(computer.screenshot(settle_s=0))
+    return computer.last_image
 
 
 def markov_actions_loop(

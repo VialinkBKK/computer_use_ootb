@@ -24,6 +24,7 @@ from anthropic.types.tool_use_block import ToolUseBlock
 
 from screeninfo import get_monitors
 from computer_use_demo.tools.logger import logger, truncate_string
+from computer_use_demo.rpa_api import mask
 
 logger.info("Starting the gradio app")
 
@@ -81,7 +82,7 @@ def setup_state(state):
         else:
             state["planner_api_key"] = ""
 
-    logger.info(f"loaded initial api_key for {state['planner_provider']}: {state['planner_api_key']}")
+    logger.info(f"loaded initial api_key for {state['planner_provider']}: {mask(state['planner_api_key'])}")
 
     if not state["planner_api_key"]:
         logger.warning("Planner API key not found. Please set it in the environment or paste in textbox.")
@@ -347,7 +348,7 @@ def process_execute_input_v2(user_input_json, state):
     
     embedded_image_algo = user_input_dict.pop("embedded_image_algo", "dhash")
     tools = user_input_dict.pop("tools", [])
-    print('tools log', tools)
+    logger.info(f"tools: {len(tools)} fix-action tool(s), {sum(len(t.get('embedded_images', [])) for t in tools)} embedded image(s)")
     image_pool = {}
     for tool in tools:
         image_pool[tool["name"]] = tool.get("embedded_images", [])
@@ -672,7 +673,7 @@ def get_demo_blocks():
                 interactive=actor_model_interactive
             )
 
-            logger.info(f"Updated state: model={state['planner_model']}, provider={state['planner_api_provider']}, api_key={state['api_key']}")
+            logger.info(f"Updated state: model={state['planner_model']}, provider={state['planner_api_provider']}, api_key={mask(state.get('api_key'))}")
             return provider_update, api_key_update, actor_model_update
         
         def update_actor_model(actor_model_selection, state):
@@ -733,7 +734,7 @@ def get_demo_blocks():
             state["planner_api_key"] = api_key_value
             if state["planner_provider"] == "ssh":
                 state["api_key"] = api_key_value
-            logger.info(f"API key updated: provider={state['planner_provider']}, api_key={state['api_key']}")
+            logger.info(f"API key updated: provider={state['planner_provider']}, api_key={mask(state.get('api_key'))}")
 
         with gr.Accordion("Quick Start Prompt", open=False):  # open=False 表示默认收
             # Initialize Gradio interface with the dropdowns

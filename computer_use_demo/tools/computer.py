@@ -3,6 +3,7 @@ import platform
 import pyautogui
 import asyncio
 import base64
+import io
 import os
 import time
 if platform.system() == "Darwin":
@@ -804,17 +805,14 @@ class ComputerTool(BaseAnthropicTool):
         ###################################
         raise ToolError(f"Invalid action: {action}")
 
-    async def screenshot(self):
+    async def screenshot(self, settle_s: float = 1.0):
         
         import time
-        time.sleep(1)
+        if settle_s:
+            time.sleep(settle_s)   # let the UI repaint after an action; passive captures pass 0
         
         """Take a screenshot of the current screen and return a ToolResult with the base64 encoded image."""
-        output_dir = Path(OUTPUT_DIR)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        path = output_dir / f"screenshot_{uuid4().hex}.png"
-
-        ImageGrab.grab = partial(ImageGrab.grab, all_screens=True)
+        grab = partial(ImageGrab.grab, all_screens=True)
 
         # Detect platform
         system = platform.system()
@@ -873,8 +871,7 @@ class ComputerTool(BaseAnthropicTool):
         # screenshot = ImageGrab.grab(bbox=bbox)
         for attempt in range(3):
             try:
-                screenshot = ImageGrab.grab(bbox=bbox)
-                print("Screenshot taken successfully!")
+                screenshot = grab(bbox=bbox)
                 break
             except OSError as e:
                 print(f"Attempt {attempt + 1} failed: {e}")
@@ -883,24 +880,19 @@ class ComputerTool(BaseAnthropicTool):
         self.offset_x = screen['x'] if system == "Darwin" else screen.x
         self.offset_y = screen['y'] if system == "Darwin" else screen.y
 
-        print(f"target_dimension {self.target_dimension}")
         
         if not hasattr(self, 'target_dimension'):
             screenshot = self.padding_image(screenshot)
             self.target_dimension = MAX_SCALING_TARGETS["WXGA"]
 
         # Resize if target_dimensions are specified
-        print(f"offset is {self.offset_x}, {self.offset_y}")
-        print(f"target_dimension is {self.target_dimension}")
         screenshot = screenshot.resize((self.target_dimension["width"], self.target_dimension["height"]))
 
-        # Save the screenshot
-        screenshot.save(str(path))
-        if path.exists():
-            # Return a ToolResult instance instead of a dictionary
-            return ToolResult(base64_image=base64.b64encode(path.read_bytes()).decode())
-        
-        raise ToolError(f"Failed to take screenshot: {path} does not exist.")
+        # Encode in memory: writing one PNG per screenshot to ./tmp/outputs filled the PC's disk
+        self.last_image = screenshot
+        buf = io.BytesIO()
+        screenshot.save(buf, format="PNG")
+        return ToolResult(base64_image=base64.b64encode(buf.getvalue()).decode())
 
     def padding_image(self, screenshot):
         """Pad the screenshot to 16:10 aspect ratio, when the aspect ratio is not 16:10."""
