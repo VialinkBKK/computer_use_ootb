@@ -3,7 +3,7 @@
 
 # From dev-requirements.txt (with version constraints)
 pyautogui==0.9.54
-anthropic[bedrock,vertex]>=0.49.0
+anthropic[bedrock,vertex]==2.14.0   # pinned: toolset + API version 2026-10-21 tested with this
 jsonschema==4.22.0
 boto3>=1.28.57
 google-auth<3,>=2

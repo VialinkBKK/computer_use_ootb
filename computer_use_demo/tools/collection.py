@@ -17,7 +17,7 @@ class ToolCollection:
 
     def __init__(self, *tools: BaseAnthropicTool):
         self.tools = tools
-        self.tool_map = {tool.to_params()["name"]: tool for tool in tools}
+        self.tool_map = {(getattr(tool, "name", None) or tool.to_params()["name"]): tool for tool in tools}
 
     def to_params(
         self,
