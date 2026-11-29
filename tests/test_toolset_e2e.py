@@ -145,3 +145,80 @@ def test_frontend_action_dicts_behave_as_before():
     pyautogui.reset_mock(); pyautogui.position.return_value = (50, 50)
     asyncio.run(ct(action="left_click_drag", start_coordinate=[0, 0], coordinate=[100, 100], _toolset=True))
     assert [c[0] for c in pyautogui.method_calls if c[0] in ("dragTo", "mouseDown", "mouseUp")] == ["mouseDown", "mouseUp"]
+
+
+# ---------------------------------------------------------------- frontend FixAction compat (legacy path)
+def _mouse_calls():
+    return [(c[0], c[1]) for c in pyautogui.method_calls if c[0] in ("dragTo", "moveTo", "mouseDown", "mouseUp", "click")]
+
+
+def _fresh_tool():
+    ct = comp.ComputerTool(selected_screen=0); ct.to_params()
+    pyautogui.reset_mock(); pyautogui.position.return_value = (50, 50)
+    return ct
+
+
+@pytest.mark.parametrize("start", [None, [0, 0], [0.0, 0.0], ["0", "0"], [], "junk"])
+def test_legacy_drag_without_a_real_start_still_drags_from_the_cursor(monkeypatch, start):
+    """The frontend sends [0, 0] for an empty start field: keep the old 'drag from the cursor'."""
+    import asyncio
+    monkeypatch.delenv("SHOWUI_DRAG_HONOR_START", raising=False)
+    ct = _fresh_tool()
+    r = asyncio.run(ct(action="left_click_drag", start_coordinate=start, coordinate=[100, 100]))
+    assert "Dragged mouse from (50, 50)" in r.output
+    assert [n for n, _ in _mouse_calls()] == ["dragTo"]
+
+
+@pytest.mark.parametrize("start", [[300, 200], [300.0, 200.0], [0, 200]])
+def test_legacy_drag_with_a_real_start_presses_there_first(monkeypatch, start):
+    import asyncio
+    monkeypatch.delenv("SHOWUI_DRAG_HONOR_START", raising=False)
+    ct = _fresh_tool()
+    sx, sy = ct.scale_coordinates(comp.ScalingSource.API, start[0], start[1])
+    ex, ey = ct.scale_coordinates(comp.ScalingSource.API, 100, 100)
+    asyncio.run(ct(action="left_click_drag", start_coordinate=start, coordinate=[100, 100]))
+    assert _mouse_calls() == [("moveTo", (sx + ct.offset_x, sy + ct.offset_y)), ("mouseDown", ()),
+                              ("moveTo", (ex + ct.offset_x, ey + ct.offset_y)), ("mouseUp", ())]
+
+
+def test_legacy_drag_start_can_be_switched_off(monkeypatch):
+    """SHOWUI_DRAG_HONOR_START=0: back to 'always from the cursor' without a rebuild."""
+    import asyncio
+    monkeypatch.setenv("SHOWUI_DRAG_HONOR_START", "0")
+    ct = _fresh_tool()
+    r = asyncio.run(ct(action="left_click_drag", start_coordinate=[300, 200], coordinate=[100, 100]))
+    assert "Dragged mouse from (50, 50)" in r.output and [n for n, _ in _mouse_calls()] == ["dragTo"]
+
+
+def test_legacy_triple_click():
+    """Was ToolError('Invalid action: triple_click') on the legacy path."""
+    import asyncio
+    ct = _fresh_tool()
+    x, y = ct.scale_coordinates(comp.ScalingSource.API, 10, 20)
+    r = asyncio.run(ct(action="triple_click", coordinate=[10, 20]))
+    assert r.output == "Performed triple_click"
+    assert _mouse_calls() == [("moveTo", (x + ct.offset_x, y + ct.offset_y)), ("click", ())]
+    assert [c for c in pyautogui.method_calls if c[0] == "click"][0][2] == {"clicks": 3}
+    pyautogui.reset_mock()
+    assert asyncio.run(ct(action="triple_click")).output == "Performed triple_click"   # at the cursor
+    assert [c[2] for c in pyautogui.method_calls if c[0] == "click"] == [{"clicks": 3}]
+    with pytest.raises(comp.ToolError):
+        asyncio.run(ct(action="triple_click", coordinate=[10, 20], text="x"))
+
+
+def test_fixaction_step_from_the_frontend(monkeypatch):
+    """End to end through FixActionTool, the way a saved Manuel step reaches the PC (markovGenerator output)."""
+    import asyncio
+    from computer_use_demo.tools import fix_action
+    async def no_sleep(*_a, **_k):
+        return None
+    monkeypatch.setattr(fix_action.asyncio, "sleep", no_sleep)
+    monkeypatch.delenv("SHOWUI_DRAG_HONOR_START", raising=False)
+    tool = fix_action.FixActionTool(name="step", description="d", input_schema={"type": "object", "properties": {}},
+                                    actions=[{"action": "mouse_move", "coordinate": [40, 40]},
+                                             {"action": "left_click_drag", "start_coordinate": [0, 0], "coordinate": [100, 100]},
+                                             {"action": "triple_click", "coordinate": [10, 20]}])
+    tool.computer = _fresh_tool()
+    r = asyncio.run(tool())
+    assert "Dragged mouse from" in r.output and "Performed triple_click" in r.output
+    assert [n for n, _ in _mouse_calls()] == ["moveTo", "dragTo", "moveTo", "click"]

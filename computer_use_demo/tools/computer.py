@@ -53,6 +53,24 @@ Action = Literal[
 ]
 
 
+def _frontend_drag_start_set(start_coordinate) -> bool:
+    """Legacy (non-toolset) left_click_drag, i.e. FixAction steps from Manuel's frontend.
+
+    The frontend sends start_coordinate [0, 0] whenever the start field is left empty, and this path used to
+    ignore start_coordinate altogether (drag from wherever the cursor is; saved flows put a mouse_move first).
+    So [0, 0] / missing keeps that behaviour, and only a real start point presses there first.
+    SHOWUI_DRAG_HONOR_START=0 restores the old "always from the cursor" behaviour without a rebuild."""
+    if os.getenv("SHOWUI_DRAG_HONOR_START", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not isinstance(start_coordinate, (list, tuple)) or len(start_coordinate) != 2:
+        return False
+    try:
+        x, y = (float(v) for v in start_coordinate)
+    except (TypeError, ValueError):
+        return False
+    return (x, y) != (0.0, 0.0)
+
+
 class Resolution(TypedDict):
     width: int
     height: int
@@ -409,6 +427,8 @@ class ComputerTool(BaseAnthropicTool):
                 return ToolResult(output=f"Performed {action}")
             if action == "left_click_drag" and start_coordinate is not None:
                 action = "left_click_drag_from"   # press at start_coordinate (handled below)
+        elif action == "left_click_drag" and _frontend_drag_start_set(start_coordinate):
+            action = "left_click_drag_from"       # FixAction step with a real start point
 
         if action in ("mouse_move", "left_click_drag"):
             if coordinate is None:
@@ -477,6 +497,7 @@ class ComputerTool(BaseAnthropicTool):
             "left_click",
             "right_click",
             "double_click",
+            "triple_click",     # FixAction steps from Manuel's frontend; was "Invalid action" on this path
             "middle_click",
             "screenshot",
             "cursor_position",
