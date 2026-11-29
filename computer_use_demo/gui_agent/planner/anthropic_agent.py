@@ -2,6 +2,8 @@
 Agentic sampling loop that calls the Anthropic API and local implementation of anthropic-defined computer use tools.
 """
 import asyncio
+import os
+import re
 import platform
 from collections.abc import Callable
 from datetime import datetime
@@ -33,6 +35,29 @@ from typing import Dict
 
 
 BETA_FLAG = "computer-use-2024-10-22"
+
+DEFAULT_PLANNER_MODEL = "claude-sonnet-5-5"
+COMPUTER_TOOLSET = "computer_toolset_20260801"
+COMPUTER_BETA = {"computer_20251124": "computer-use-2025-11-24", "computer_20250124": "computer-use-2025-01-24"}
+
+
+def computer_tool_version(model: str) -> str:
+    """Which computer-use tool a model takes. Claude 5.x (and Fable/Mythos) accept only the toolset;
+    Sonnet 4.6 / Opus 4.5-4.8 only computer_20251124; older models computer_20250124."""
+    forced = os.getenv("SHOWUI_COMPUTER_TOOL")
+    if forced:
+        return forced
+    m = model.lower()
+    if "fable" in m or "mythos" in m:
+        return COMPUTER_TOOLSET
+    fam = re.search(r"claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?", m)
+    if fam:
+        major, minor = int(fam.group(2)), int(fam.group(3) or 0)
+        if major >= 5:
+            return COMPUTER_TOOLSET
+        if major == 4 and minor < 100 and ((fam.group(1) == "opus" and minor >= 5) or (fam.group(1) == "sonnet" and minor >= 6)):
+            return "computer_20251124"
+    return "computer_20250124"
 
 
 class APIProvider(StrEnum):
@@ -71,8 +96,9 @@ class AnthropicActor:
         additional_tool_collections: list[FixActionTool] = [],
     ):
         self.model = model
-        # self.model = "claude-3-7-sonnet-20250219"
-        self.model = "claude-sonnet-4-5-20250929"
+        # claude-sonnet-4-5-20250929 retires 2026-11-30; overridable without a rebuild
+        self.model = os.getenv("SHOWUI_PLANNER_MODEL", DEFAULT_PLANNER_MODEL)
+        self.tool_version = computer_tool_version(self.model)
         
         self.provider = provider
         self.system_prompt_suffix = system_prompt_suffix
@@ -82,8 +108,10 @@ class AnthropicActor:
         self.only_n_most_recent_images = only_n_most_recent_images
         self.selected_screen = selected_screen
         
+        computer = ComputerTool(selected_screen=selected_screen)
+        computer.api_type = self.tool_version
         self.tool_collection = ToolCollection(
-            ComputerTool(selected_screen=selected_screen),
+            computer,
             BashTool(),
             EditTool(),
             # *additional_tool_collections,
@@ -124,16 +152,28 @@ class AnthropicActor:
             _maybe_filter_to_n_most_recent_images(messages, self.only_n_most_recent_images)
 
         # Call the API synchronously
-        raw_response = self.client.beta.messages.with_raw_response.create(
+        request = dict(
             max_tokens=self.max_tokens,
             messages=messages,
             model=self.model,
             system=self.system,
             tools=self.tool_collection.to_params(),
-            # betas=["computer-use-2024-10-22"],
-            betas=["computer-use-2025-01-24"],
-            thinking={"type": "enabled", "budget_tokens": 1024},
         )
+        if self.tool_version == COMPUTER_TOOLSET:
+            # Claude 5.x: no computer-use beta; budget_tokens is rejected, adaptive thinking is the mode.
+            request["max_tokens"] = max(self.max_tokens, 16000)
+            thinking = {"type": "adaptive"}
+            if self.only_n_most_recent_images:
+                # Old screenshots are pruned from earlier messages, which invalidates the thinking after them:
+                # let the API drop those blocks instead of failing the request.
+                thinking["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
+                request["betas"] = ["thinking-binding-controls-2026-08-01"]
+            request["thinking"] = thinking
+            request["extra_headers"] = {"anthropic-version": os.getenv("SHOWUI_ANTHROPIC_VERSION", "2026-10-21")}
+        else:
+            request["betas"] = [COMPUTER_BETA.get(self.tool_version, "computer-use-2025-01-24")]
+            request["thinking"] = {"type": "enabled", "budget_tokens": 1024}
+        raw_response = self.client.beta.messages.with_raw_response.create(**request)
 
         self.api_response_callback(cast(APIResponse[BetaMessage], raw_response))
 

@@ -154,7 +154,7 @@ class ComputerTool(BaseAnthropicTool):
     """
 
     name: Literal["computer"] = "computer"
-    api_type: Literal["computer_20241022", "computer_20250124"] = "computer_20250124"
+    api_type: Literal["computer_20241022", "computer_20250124", "computer_20251124", "computer_toolset_20260801"] = "computer_20250124"
     width: int
     height: int
     display_num: int | None
@@ -174,7 +174,23 @@ class ComputerTool(BaseAnthropicTool):
         }
 
     def to_params(self) -> BetaToolComputerUse20241022Param:
+        if self.api_type == "computer_toolset_20260801":
+            # no name / display fields on the toolset; zoom stays off as with the legacy tool
+            return {"type": self.api_type, "configs": {"zoom": {"enabled": False}}}
         return {"name": self.name, "type": self.api_type, **self.options}
+
+    @staticmethod
+    def _hold_modifiers(text):
+        """Toolset mouse/scroll members carry modifier keys in `text` (e.g. "shift", "ctrl+alt")."""
+        keys = [k.strip().lower() for k in text.split("+")] if text else []
+        for k in keys:
+            pyautogui.keyDown(k)
+        return keys
+
+    @staticmethod
+    def _release_modifiers(keys):
+        for k in reversed(keys):
+            pyautogui.keyUp(k)
 
     def __init__(self, selected_screen: int = 0, is_scaling: bool = True):
         super().__init__()
@@ -361,10 +377,38 @@ class ComputerTool(BaseAnthropicTool):
         scroll_direction: Literal["up", "down", "left", "right"] | None = None,
         start_coordinate: tuple[int, int] | None = None,
         **kwargs,
-    ):  
+    ):
         print(f"action: {action}, text: {text}, coordinate: {coordinate}")
         action = self.action_conversion.get(action, action)
-        
+        toolset = bool(kwargs.pop("_toolset", False))
+        if toolset:
+            # computer_toolset_20260801 member semantics, mapped onto the actions below
+            if action in ("left_click", "right_click", "middle_click", "double_click", "triple_click", "left_click_drag", "scroll") and text:
+                mods = self._hold_modifiers(text)
+                try:
+                    return await self.__call__(action=action, coordinate=coordinate, duration=duration,
+                                               scroll_amount=scroll_amount, scroll_direction=scroll_direction,
+                                               start_coordinate=start_coordinate, _toolset=True)
+                finally:
+                    self._release_modifiers(mods)
+            if action == "key" and kwargs.get("repeat"):
+                times = max(1, min(int(kwargs.pop("repeat")), 100))
+                result = None
+                for _ in range(times):
+                    result = await self.__call__(action="key", text=text)
+                return ToolResult(output=f"Pressed keys: {text} x{times}") if result and not result.error else result
+            if action == "scroll" and coordinate is None:
+                x, y = pyautogui.position()
+                coordinate = list(self.scale_coordinates(ScalingSource.COMPUTER, x, y))
+            if action == "triple_click":
+                if coordinate is not None:
+                    x, y = self.scale_coordinates(ScalingSource.API, coordinate[0], coordinate[1]) if self.is_scaling else coordinate
+                    pyautogui.moveTo(x + self.offset_x, y + self.offset_y)
+                pyautogui.click(clicks=3)
+                return ToolResult(output=f"Performed {action}")
+            if action == "left_click_drag" and start_coordinate is not None:
+                action = "left_click_drag_from"   # press at start_coordinate (handled below)
+
         if action in ("mouse_move", "left_click_drag"):
             if coordinate is None:
                 raise ToolError(f"coordinate is required for {action}")
@@ -494,7 +538,7 @@ class ComputerTool(BaseAnthropicTool):
             return ToolResult(output=f"Performed {action}")
 
         
-        if action == "left_click_drag":
+        if action == "left_click_drag_from":
             # This action requires both a starting coordinate and an ending coordinate
             if start_coordinate is None:
                 raise ToolError("start_coordinate is required for left_click_drag action")
