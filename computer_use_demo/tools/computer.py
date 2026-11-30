@@ -3,6 +3,7 @@ import platform
 import pyautogui
 import asyncio
 import base64
+import io
 import os
 import time
 if platform.system() == "Darwin":
@@ -50,6 +51,24 @@ Action = Literal[
     "scroll",
     "wait",
 ]
+
+
+def _frontend_drag_start_set(start_coordinate) -> bool:
+    """Legacy (non-toolset) left_click_drag, i.e. FixAction steps from Manuel's frontend.
+
+    The frontend sends start_coordinate [0, 0] whenever the start field is left empty, and this path used to
+    ignore start_coordinate altogether (drag from wherever the cursor is; saved flows put a mouse_move first).
+    So [0, 0] / missing keeps that behaviour, and only a real start point presses there first.
+    SHOWUI_DRAG_HONOR_START=0 restores the old "always from the cursor" behaviour without a rebuild."""
+    if os.getenv("SHOWUI_DRAG_HONOR_START", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not isinstance(start_coordinate, (list, tuple)) or len(start_coordinate) != 2:
+        return False
+    try:
+        x, y = (float(v) for v in start_coordinate)
+    except (TypeError, ValueError):
+        return False
+    return (x, y) != (0.0, 0.0)
 
 
 class Resolution(TypedDict):
@@ -408,6 +427,8 @@ class ComputerTool(BaseAnthropicTool):
                 return ToolResult(output=f"Performed {action}")
             if action == "left_click_drag" and start_coordinate is not None:
                 action = "left_click_drag_from"   # press at start_coordinate (handled below)
+        elif action == "left_click_drag" and _frontend_drag_start_set(start_coordinate):
+            action = "left_click_drag_from"       # FixAction step with a real start point
 
         if action in ("mouse_move", "left_click_drag"):
             if coordinate is None:
@@ -476,6 +497,7 @@ class ComputerTool(BaseAnthropicTool):
             "left_click",
             "right_click",
             "double_click",
+            "triple_click",     # FixAction steps from Manuel's frontend; was "Invalid action" on this path
             "middle_click",
             "screenshot",
             "cursor_position",
@@ -804,17 +826,14 @@ class ComputerTool(BaseAnthropicTool):
         ###################################
         raise ToolError(f"Invalid action: {action}")
 
-    async def screenshot(self):
+    async def screenshot(self, settle_s: float = 1.0):
         
         import time
-        time.sleep(1)
+        if settle_s:
+            time.sleep(settle_s)   # let the UI repaint after an action; passive captures pass 0
         
         """Take a screenshot of the current screen and return a ToolResult with the base64 encoded image."""
-        output_dir = Path(OUTPUT_DIR)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        path = output_dir / f"screenshot_{uuid4().hex}.png"
-
-        ImageGrab.grab = partial(ImageGrab.grab, all_screens=True)
+        grab = partial(ImageGrab.grab, all_screens=True)
 
         # Detect platform
         system = platform.system()
@@ -873,8 +892,7 @@ class ComputerTool(BaseAnthropicTool):
         # screenshot = ImageGrab.grab(bbox=bbox)
         for attempt in range(3):
             try:
-                screenshot = ImageGrab.grab(bbox=bbox)
-                print("Screenshot taken successfully!")
+                screenshot = grab(bbox=bbox)
                 break
             except OSError as e:
                 print(f"Attempt {attempt + 1} failed: {e}")
@@ -883,24 +901,19 @@ class ComputerTool(BaseAnthropicTool):
         self.offset_x = screen['x'] if system == "Darwin" else screen.x
         self.offset_y = screen['y'] if system == "Darwin" else screen.y
 
-        print(f"target_dimension {self.target_dimension}")
         
         if not hasattr(self, 'target_dimension'):
             screenshot = self.padding_image(screenshot)
             self.target_dimension = MAX_SCALING_TARGETS["WXGA"]
 
         # Resize if target_dimensions are specified
-        print(f"offset is {self.offset_x}, {self.offset_y}")
-        print(f"target_dimension is {self.target_dimension}")
         screenshot = screenshot.resize((self.target_dimension["width"], self.target_dimension["height"]))
 
-        # Save the screenshot
-        screenshot.save(str(path))
-        if path.exists():
-            # Return a ToolResult instance instead of a dictionary
-            return ToolResult(base64_image=base64.b64encode(path.read_bytes()).decode())
-        
-        raise ToolError(f"Failed to take screenshot: {path} does not exist.")
+        # Encode in memory: writing one PNG per screenshot to ./tmp/outputs filled the PC's disk
+        self.last_image = screenshot
+        buf = io.BytesIO()
+        screenshot.save(buf, format="PNG")
+        return ToolResult(base64_image=base64.b64encode(buf.getvalue()).decode())
 
     def padding_image(self, screenshot):
         """Pad the screenshot to 16:10 aspect ratio, when the aspect ratio is not 16:10."""

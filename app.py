@@ -24,6 +24,7 @@ from anthropic.types.tool_use_block import ToolUseBlock
 
 from screeninfo import get_monitors
 from computer_use_demo.tools.logger import logger, truncate_string
+from computer_use_demo.rpa_api import mask
 
 logger.info("Starting the gradio app")
 
@@ -112,7 +113,7 @@ def setup_state(state):
         else:
             state["planner_api_key"] = ""
 
-    logger.info(f"loaded initial api_key for {state['planner_provider']}: {state['planner_api_key']}")
+    logger.info(f"loaded initial api_key for {state['planner_provider']}: {mask(state['planner_api_key'])}")
 
     if not state["planner_api_key"]:
         logger.warning("Planner API key not found. Please set it in the environment or paste in textbox.")
@@ -237,7 +238,6 @@ def chatbot_output_callback(message, chatbot_state, task_actions = [], tooluses 
             return f"<thinking>{message.thinking}</thinking>"
         elif isinstance(message, BetaToolUseBlock) or isinstance(message, ToolUseBlock):
             task_actions.append(message.input)
-            print('enable_tooluse_logs', enable_tooluse_logs)
             if enable_tooluse_logs:
                 tooluses.append({message.name: message.input})
             # tooluses.append({message.name: message.input})
@@ -386,7 +386,7 @@ def process_execute_input_v2(user_input_json, state):
     enable_tooluse_logs = user_input_dict.pop("enable_tooluse_logs", False)
     embedded_image_algo = user_input_dict.pop("embedded_image_algo", "dhash")
     tools = user_input_dict.pop("tools", [])
-    print('tools log', tools)
+    logger.info(f"tools: {len(tools)} fix-action tool(s), {sum(len(t.get('embedded_images', [])) for t in tools)} embedded image(s)")
     image_pool = {}
     for tool in tools:
         image_pool[tool["name"]] = tool.get("embedded_images", [])
@@ -460,7 +460,8 @@ def process_markov_execute_input(user_input_json, state):
         yield state['chatbot_messages'], tooluses
 
 
-with gr.Blocks(theme=gr.themes.Soft()) as demo:
+# delete Gradio cache files (screenshots returned as gr.Image) older than 1 h, checked every 10 min
+with gr.Blocks(theme=gr.themes.Soft(), delete_cache=(600, 3600)) as demo:
     
     state = gr.State({})  # Use Gradio's state management
     setup_state(state.value)  # Initialize the state
@@ -719,7 +720,7 @@ with gr.Blocks(theme=gr.themes.Soft()) as demo:
             interactive=actor_model_interactive
         )
 
-        logger.info(f"Updated state: model={state['planner_model']}, provider={state['planner_api_provider']}, api_key={state['api_key']}")
+        logger.info(f"Updated state: model={state['planner_model']}, provider={state['planner_api_provider']}, api_key={mask(state.get('api_key'))}")
         return provider_update, api_key_update, actor_model_update
     
     def update_actor_model(actor_model_selection, state):
@@ -780,12 +781,12 @@ with gr.Blocks(theme=gr.themes.Soft()) as demo:
         state["planner_api_key"] = api_key_value
         if state["planner_provider"] == "ssh":
             state["api_key"] = api_key_value
-        logger.info(f"API key updated: provider={state['planner_provider']}, api_key={state['api_key']}")
+        logger.info(f"API key updated: provider={state['planner_provider']}, api_key={mask(state.get('api_key'))}")
         
     def update_gemini_api_key(api_key_value, state):
         """Handle Gemini API key updates"""
         state["gemini_api_key"] = api_key_value
-        logger.info(f"Gemini API key updated: gemini_api_key={state['gemini_api_key']}")
+        logger.info(f"Gemini API key updated: gemini_api_key={mask(state['gemini_api_key'])}")
         
 
     with gr.Accordion("Quick Start Prompt", open=False):  # open=False 表示默认收
@@ -933,6 +934,36 @@ with gr.Blocks(theme=gr.themes.Soft()) as demo:
 #             allowed_paths=["./"],
 #             server_port=7888)  # TODO: allowed_paths
 
+
+
+# ---------------------------------------------------------------- Manuel RPA API v1 (see computer_use_demo/rpa_api.py)
+from computer_use_demo import rpa_api as _rpa_api
+from computer_use_demo.loop import grab_screen as _grab_screen
+
+
+def _run_step_v1(task: dict, keys: dict):
+    """Execute one Manuel step exactly like /process_execute_input_v2, with a fresh per-step state."""
+    st = {}
+    setup_state(st)
+    if keys.get("anthropic"):
+        st["planner_api_key"] = st["anthropic_api_key"] = keys["anthropic"]
+    if keys.get("gemini"):
+        st["gemini_api_key"] = keys["gemini"]
+    st["only_n_most_recent_images"] = int(keys.get("only_n_images", 1))
+    chat, tooluses = [], []
+    for chat, tooluses in process_execute_input_v2(json.dumps(task), st):
+        pass
+    return [list(m) for m in chat], str(tooluses)
+
+
+def _dhash_v1():
+    return str(compute_hash(_grab_screen()))
+
+
+RPA_CONTROLLER = _rpa_api.RpaController(run_step_fn=_run_step_v1, dhash_fn=_dhash_v1)
+RPA_APP_KWARGS = _rpa_api.build(RPA_CONTROLLER, screenshot_fn=_grab_screen)
+_rpa_api.start_tmp_sweeper()
+
 # Check if we should skip auto-launch (for app_packaged.py to customize launch settings)
 _SKIP_LAUNCH = os.getenv("GRADIO_SKIP_LAUNCH", "").lower() in ("1", "true", "yes")
 
@@ -946,8 +977,8 @@ if __name__ == "__main__" and not _SKIP_LAUNCH:
         share=True,
         share_server_address="rpavialink.com:7000",
         share_server_protocol="https",
-        allowed_paths=["./"],
-        server_port=7888)  # This blocks by default
+        app_kwargs=RPA_APP_KWARGS,      # /rpa/v1 routes + optional SHOWUI_API_TOKEN check
+        server_port=7888)  # This blocks by default  (allowed_paths=['./'] removed: it served the whole app folder)
 
 # queue = demo.queue()
 # _, _, tunnel_adress = queue.launch(
